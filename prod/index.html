@@ -1,0 +1,331 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>施設めぐりクイズ</title>
+<style>
+ :root {
+   --bg: #f4f6f8; --card: #ffffff; --text: #1f2933; --sub: #5f6c7b; --line: #dfe4ea;
+   --primary: #06c755; --primary-text: #ffffff; --ok: #0a7d36; --warn: #b45309; --ng: #c62828;
+ }
+ @media (prefers-color-scheme: dark) {
+   :root { --bg: #14181d; --card: #1e242b; --text: #eef1f4; --sub: #a3adb9; --line: #323a44; --ok: #4ade80; --warn: #fbbf24; --ng: #f87171; }
+ }
+ * { box-sizing: border-box; }
+ body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; line-height: 1.7; }
+ main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
+ h1 { font-size: 19px; margin: 4px 0 16px; text-align: center; }
+ .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 16px; }
+ .screen { display: none; }
+ .screen.on { display: block; }
+ h2 { font-size: 17px; margin: 0 0 8px; }
+ p { margin: 0 0 12px; }
+ .sub { color: var(--sub); font-size: 14px; }
+ .center { text-align: center; }
+ .tone-ok h2 { color: var(--ok); } .tone-warn h2 { color: var(--warn); } .tone-ng h2 { color: var(--ng); }
+ button { display: block; width: 100%; min-height: 52px; padding: 12px 16px; margin-top: 10px; font-size: 16px; font-family: inherit; color: var(--text); background: var(--card); border: 1.5px solid var(--line); border-radius: 12px; }
+ button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); font-weight: 700; }
+ button:disabled { opacity: .5; }
+ .opt { text-align: left; }
+ .opt.wrong { border-color: var(--ng); color: var(--ng); }
+ .facility { font-size: 13px; color: var(--sub); margin-bottom: 4px; }
+ .question { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+ .spinner { width: 28px; height: 28px; margin: 4px auto 12px; border: 3px solid var(--line); border-top-color: var(--primary); border-radius: 50%; animation: spin 1s linear infinite; }
+ @keyframes spin { to { transform: rotate(360deg); } }
+ #debug { display: none; margin-top: 16px; font-size: 12px; color: var(--sub); word-break: break-all; }
+ #debug.on { display: block; }
+</style>
+</head>
+<body>
+<main>
+ <h1 id="title">バケーションフリープラン</h1>
+ <section id="s-loading" class="screen on card center">
+   <div class="spinner"></div>
+   <p id="loadingText" class="sub">読み込み中です…</p>
+ </section>
+ <section id="s-start" class="screen card">
+   <h2>対象施設で現在地を確認します</h2>
+   <p>対象施設の近くで下のボタンを押すと、その施設にちなんだクイズが出ます。正解すると、<span class="couponName">ホテルで使える割引クーポン</span>がLINEのトークに届きます。</p>
+   <p class="sub">位置情報の許可を求める表示が出たら「許可」を選んでください。</p>
+   <button id="btnStart" class="primary" type="button">現在地を確認する</button>
+ </section>
+ <section id="s-quiz" class="screen card">
+   <div id="facility" class="facility"></div>
+   <div id="question" class="question"></div>
+   <div id="options"></div>
+   <p id="quizMsg" class="sub" role="status"></p>
+ </section>
+ <section id="s-result" class="screen card">
+   <h2 id="resTitle"></h2>
+   <p id="resBody"></p>
+   <div id="resActions"></div>
+ </section>
+ <div id="debug"></div>
+</main>
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>
+// ===== 設定（ここだけ書き換えてください） =====
+const CONFIG = {
+ LIFF_ID: "2013330389-QA9VmQ1b",          // LINE DevelopersのLIFF ID
+ API_URL: "https://script.google.com/macros/s/AKfycbxQhkS2Wtwvf9IA5C2WbFR5LEGtyZ16ncChuINelQahop1tCIih0YIcfwBqcWG_MxNe/exec", // https://script.google.com/macros/s/.../exec
+ TITLE: "バケーションフリープラン",
+ COUPON_NAME: "次回宿泊割引クーポン",
+ FRIEND_ADD_URL: ""                         // 任意。例: https://line.me/R/ti/p/@xxxxxxxx
+};
+const $ = (id) => document.getElementById(id);
+const screens = ["s-loading", "s-start", "s-quiz", "s-result"];
+let busy = false;
+function show(id) {
+ screens.forEach((s) => $(s).classList.toggle("on", s === id));
+ window.scrollTo(0, 0);
+}
+function loading(text) {
+ $("loadingText").textContent = text || "読み込み中です…";
+ show("s-loading");
+}
+function button(label, onClick, primary) {
+ const b = document.createElement("button");
+ b.type = "button";
+ b.textContent = label;
+ if (primary) b.className = "primary";
+ b.addEventListener("click", onClick);
+ return b;
+}
+function result(tone, title, body, actions) {
+ const card = $("s-result");
+ card.className = "screen on card tone-" + tone;
+ screens.filter((s) => s !== "s-result").forEach((s) => $(s).classList.remove("on"));
+ $("resTitle").textContent = title;
+ $("resBody").textContent = body;
+ const box = $("resActions");
+ box.textContent = "";
+ (actions || []).forEach((a) => box.appendChild(button(a.label, a.onClick, a.primary)));
+ window.scrollTo(0, 0);
+}
+const retryStart = { label: "もう一度確認する", onClick: () => goStart(), primary: true };
+function closeAction() {
+ if (window.liff && liff.isInClient && liff.isInClient()) {
+   return [{ label: "トークに戻る", onClick: () => liff.closeWindow(), primary: true }];
+ }
+ return [];
+}
+// ===== API =====
+async function api(payload) {
+ const ctrl = new AbortController();
+ const timer = setTimeout(() => ctrl.abort(), 30000);
+ try {
+   // Content-Typeを指定しない（text/plain）ことで、GASへのリクエストが事前確認なしで通ります
+   const res = await fetch(CONFIG.API_URL, { method: "POST", body: JSON.stringify(payload), signal: ctrl.signal });
+   return await res.json();
+ } finally {
+   clearTimeout(timer);
+ }
+}
+function withToken(payload) {
+ const idToken = liff.getIDToken();
+ if (!idToken) throw new Error("NO_TOKEN");
+ return Object.assign({ idToken: idToken }, payload);
+}
+function networkError(retry) {
+ result("warn", "通信できませんでした", "電波の良い場所で、もう一度お試しください。", [{ label: "もう一度試す", onClick: retry, primary: true }]);
+}
+function authError() {
+ result("warn", "ログイン情報を確認できませんでした", "LINEアプリでこの画面を開き直してください。", [{ label: "再読み込み", onClick: () => location.reload(), primary: true }]);
+}
+// ===== 位置情報 =====
+function getPosition() {
+ return new Promise((resolve, reject) => {
+   if (!navigator.geolocation) return reject({ code: 0 });
+   navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+ });
+}
+const GPS_MSG = {
+ 0: "この環境では位置情報を利用できません。",
+ 1: "位置情報が許可されていません。端末の設定でLINEアプリの位置情報を許可してから、もう一度お試しください。（iPhone：設定 → LINE → 位置情報 → 「このAppの使用中のみ許可」／Android：設定 → アプリ → LINE → 権限 → 位置情報）",
+ 2: "位置情報を取得できませんでした。屋外や窓際など、電波の入りやすい場所でお試しください。",
+ 3: "位置情報の取得に時間がかかりました。もう一度お試しください。"
+};
+// ===== 画面の流れ =====
+function goStart() {
+ $("btnStart").disabled = false;
+ show("s-start");
+}
+async function onStart() {
+ if (busy) return;
+ busy = true;
+ try {
+   loading("位置情報を取得しています…");
+   let pos;
+   try {
+     pos = await getPosition();
+   } catch (e) {
+     result("warn", "現在地を取得できませんでした", GPS_MSG[e && e.code] || "もう一度お試しください。", [retryStart]);
+     return;
+   }
+   loading("施設を確認しています…");
+   const r = await api(withToken({ action: "locate", lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy }));
+   handleLocate(r);
+ } catch (e) {
+   if (e && e.message === "NO_TOKEN") authError();
+   else networkError(onStart);
+ } finally {
+   busy = false;
+ }
+}
+function handleLocate(r) {
+ switch (r.status) {
+   case "ok":
+     return renderQuiz(r);
+   case "out_of_range": {
+     const d = r.nearestDistance ? "最寄りの対象施設まで約" + r.nearestDistance + "mです。" : "";
+     return result("warn", "対象施設の近くにいないようです", d + "対象施設の敷地の近くでもう一度お試しください。", [retryStart]);
+   }
+   case "low_accuracy":
+     return result("warn", "位置の精度が足りません", "現在の誤差は約" + r.accuracy + "mです。屋外や窓際に移動して、もう一度お試しください。", [retryStart]);
+   case "already":
+     return result("ok", "クーポンは受け取り済みです", "お一人様1枚までです。LINEのトークに届いているクーポンをご利用ください。", closeAction());
+   case "pending_send":
+     return result("warn", "クーポンの送信が完了していません", "前回の送信が途中で止まっています。下のボタンで送信し直します。", [{ label: "クーポンを受け取る", onClick: resend, primary: true }]);
+   case "soldout":
+     return result("warn", "配布は終了しました", "ご参加ありがとうございました。クーポンの配布枠がなくなりました。", closeAction());
+   case "closed":
+     return result("warn", r.reason === "before" ? "まだ開始前です" : r.reason === "after" ? "キャンペーンは終了しました" : "ただいま受付を停止しています", r.reason === "before" ? "開始までもうしばらくお待ちください。" : r.reason === "after" ? "ご参加ありがとうございました。" : "しばらくしてからお試しください。", closeAction());
+   case "auth":
+     return authError();
+   default:
+     return result("ng", "うまく処理できませんでした", r.message || "しばらくしてからお試しください。", [retryStart]);
+ }
+}
+function renderQuiz(r) {
+ $("facility").textContent = r.facilityName + " のクイズ";
+ $("question").textContent = r.quiz.question;
+ $("quizMsg").textContent = "";
+ const box = $("options");
+ box.textContent = "";
+ r.quiz.options.forEach((text, i) => {
+   const b = button(text, () => onChoose(i + 1, b));
+   b.classList.add("opt");
+   box.appendChild(b);
+ });
+ show("s-quiz");
+}
+function setOptionsDisabled(v) {
+ $("options").querySelectorAll("button").forEach((b) => { if (!b.classList.contains("wrong")) b.disabled = v; });
+}
+async function onChoose(n, btn) {
+ if (busy) return;
+ busy = true;
+ setOptionsDisabled(true);
+ $("quizMsg").textContent = "確認しています…";
+ try {
+   const r = await api(withToken({ action: "answer", choice: n }));
+   if (r.status === "wrong") {
+     btn.classList.add("wrong");
+     btn.disabled = true;
+     $("quizMsg").textContent = "残念、不正解です。もう一度選んでください。";
+     setOptionsDisabled(false);
+   } else {
+     handleSend(r);
+   }
+ } catch (e) {
+   if (e && e.message === "NO_TOKEN") return authError();
+   $("quizMsg").textContent = "通信できませんでした。もう一度選んでください。";
+   setOptionsDisabled(false);
+ } finally {
+   busy = false;
+ }
+}
+async function resend() {
+ if (busy) return;
+ busy = true;
+ try {
+   loading("クーポンを送信しています…");
+   handleSend(await api(withToken({ action: "resend" })));
+ } catch (e) {
+   if (e && e.message === "NO_TOKEN") authError();
+   else networkError(resend);
+ } finally {
+   busy = false;
+ }
+}
+function handleSend(r) {
+ switch (r.status) {
+   case "sent":
+     return result("ok", "正解です！クーポンをお送りしました", "LINEのトークに「" + CONFIG.COUPON_NAME + "」が届いています。トークでクーポンを開いてご利用ください。", closeAction());
+   case "send_pending":
+     return result("warn", "送信に時間がかかっています", "クーポンの送信が完了していません。もう一度お試しください。", [{ label: "もう一度送る", onClick: resend, primary: true }]);
+   case "send_failed": {
+     const acts = [];
+     if (CONFIG.FRIEND_ADD_URL) acts.push({ label: "公式アカウントを友だち追加", onClick: () => { location.href = CONFIG.FRIEND_ADD_URL; }, primary: true });
+     acts.push(retryStart);
+     return result("ng", "クーポンを送信できませんでした", "公式アカウントを友だち追加（ブロック中の場合は解除）してから、もう一度お試しください。", acts);
+   }
+   case "already":
+     return result("ok", "クーポンは受け取り済みです", "お一人様1枚までです。LINEのトークに届いているクーポンをご利用ください。", closeAction());
+   case "soldout":
+     return result("warn", "配布は終了しました", "ご参加ありがとうございました。クーポンの配布枠がなくなりました。", closeAction());
+   case "expired":
+   case "none":
+     return result("warn", "有効時間が過ぎました", "お手数ですが、もう一度現在地の確認からお試しください。", [retryStart]);
+   case "closed":
+     return handleLocate(r);
+   case "auth":
+     return authError();
+   default:
+     return result("ng", "うまく処理できませんでした", r.message || "しばらくしてからお試しください。", [retryStart]);
+ }
+}
+// ===== 起動 =====
+function debugPanel(lines) {
+ const d = $("debug");
+ d.textContent = lines.join("\n");
+ d.style.whiteSpace = "pre-wrap";
+}
+async function main() {
+ document.title = CONFIG.TITLE;
+ $("title").textContent = CONFIG.TITLE;
+ document.querySelectorAll(".couponName").forEach((e) => { e.textContent = CONFIG.COUPON_NAME; });
+ $("btnStart").addEventListener("click", onStart);
+ // タイトルを5回タップすると接続確認の表示が出ます（動作確認用）
+ let taps = 0, tapTimer = null;
+ $("title").addEventListener("click", async () => {
+   taps++;
+   clearTimeout(tapTimer);
+   tapTimer = setTimeout(() => { taps = 0; }, 3000);
+   if (taps < 5) return;
+   taps = 0;
+   $("debug").classList.add("on");
+   const safe = (f) => { try { return f(); } catch (_) { return "?"; } };
+   const lines = ["LIFF SDK: " + safe(() => liff.getVersion()), "OS: " + safe(() => liff.getOS()), "LINE内: " + safe(() => liff.isInClient()), "ログイン: " + safe(() => liff.isLoggedIn())];
+   try {
+     const r = await api({ action: "ping" });
+     lines.push("API: " + JSON.stringify(r));
+   } catch (e) {
+     lines.push("API: 接続できません (" + (e && e.message) + ")");
+   }
+   debugPanel(lines);
+ });
+ if (CONFIG.LIFF_ID.indexOf("ここに") === 0 || CONFIG.API_URL.indexOf("ここに") === 0) {
+   return result("ng", "設定が未完了です", "index.html の先頭にある CONFIG の LIFF_ID と API_URL を書き換えてください。", []);
+ }
+ try {
+   await liff.init({ liffId: CONFIG.LIFF_ID });
+ } catch (e) {
+   return result("ng", "LINEとの接続に失敗しました", "LINEアプリでもう一度開いてください。(" + (e && e.message ? e.message : e) + ")", [{ label: "再読み込み", onClick: () => location.reload(), primary: true }]);
+ }
+ if (!liff.isLoggedIn()) {
+   return result("warn", "LINEでログインしてください", "クーポンをお送りするため、LINEのログインが必要です。", [{ label: "LINEでログイン", onClick: () => liff.login(), primary: true }]);
+ }
+ // 期間外などを先にお知らせする（通信に失敗しても先へ進める）
+ try {
+   const p = await api({ action: "ping" });
+   if (p && p.period && p.period !== "open") return handleLocate({ status: "closed", reason: p.period });
+ } catch (_) {}
+ goStart();
+}
+window.addEventListener("load", main);
+</script>
+</body>
+</html>
+
